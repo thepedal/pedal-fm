@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace PedalFM
 {
@@ -87,6 +88,7 @@ namespace PedalFM
         }
 
         /// <summary>Advance one sample; return current level.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public float Process()
         {
             switch (CurStage)

@@ -3,35 +3,30 @@ using System;
 namespace PedalFM
 {
     /// <summary>
-    /// Single FM operator: phase accumulator + level + envelope.
-    /// Plain class with public fields — Voice.Render() reads/writes these
-    /// directly, no property dispatch in the hot path.
+    /// Single FM operator. Holds the phase accumulator, instantaneous output
+    /// level, envelope, and the static per-op frequency config (ratio + detune
+    /// + fixed-Hz flag). Inc is now written by <see cref="Voice"/> at control
+    /// rate so that LFO pitch and glide can move it without going through
+    /// here every block.
     /// </summary>
     internal sealed class Operator
     {
-        // Phase as a 32-bit unsigned integer. Free wrap on overflow.
-        // Cycles per second = (Inc / 2^32) * SR, so Inc = freqHz * 2^32 / SR.
         public uint  Phase;
-        public uint  Inc;       // per-sample phase increment
-
-        // Output level (linear gain 0..1).
+        public uint  Inc;                   // written by Voice each control block
         public float Level;
-
-        // Per-op ADSR.
         public readonly Envelope Env = new Envelope();
 
-        // Per-op parameter snapshot (kept here so Voice can update Inc when
-        // the note changes without holding all 4 ops' state separately).
-        public float Ratio;       // multiplier applied to base frequency
-        public float DetuneCents; // ± cents added on top of ratio
-        public bool  Fixed;       // if true, frequency is fixed (Ratio interpreted as Hz)
+        // Per-op frequency config. RatioWithDetune folds the detune Pow into a
+        // single multiplier so the control-rate Inc update is one mul + cast.
+        public float Ratio;
+        public float DetuneCents;
+        public bool  Fixed;
+        public float RatioWithDetune;       // Ratio * 2^(DetuneCents/1200), or Ratio when Fixed/zero detune
 
-        // Cached inputs to dirty-check Inc recompute.
-        float _cBaseHz = -1f;
-        float _cRatio  = -2f;
-        float _cDet    = -1f;
-        bool  _cFixed  = false;
-        int   _cSr     = -1;
+        // Dirty-cache so we only do the Pow when something actually changed.
+        float _cRatio = -2f;
+        float _cDet   = -999f;
+        bool  _cFixed;
 
         public void Reset()
         {
@@ -41,39 +36,24 @@ namespace PedalFM
         }
 
         /// <summary>
-        /// Recompute Inc from baseHz, Ratio, DetuneCents, Fixed, sample rate.
-        /// No-op when all inputs unchanged.
+        /// Set ratio / detune / fixed flag and refresh RatioWithDetune. Cheap
+        /// when nothing changed; the Pow only runs on actual edits.
         /// </summary>
-        public void UpdateIncrement(float baseHz, int sampleRate)
+        public void UpdateConfig(float ratio, float detuneCents, bool fixedHz)
         {
-            if (baseHz == _cBaseHz && Ratio == _cRatio && DetuneCents == _cDet
-                && Fixed == _cFixed && sampleRate == _cSr)
-                return;
+            if (ratio == _cRatio && detuneCents == _cDet && fixedHz == _cFixed) return;
+            _cRatio = ratio;
+            _cDet   = detuneCents;
+            _cFixed = fixedHz;
 
-            _cBaseHz = baseHz;
-            _cRatio  = Ratio;
-            _cDet    = DetuneCents;
-            _cFixed  = Fixed;
-            _cSr     = sampleRate;
+            Ratio       = ratio;
+            DetuneCents = detuneCents;
+            Fixed       = fixedHz;
 
-            float hz;
-            if (Fixed)
-            {
-                // In fixed mode, "ratio" param is interpreted as hertz.
-                hz = Ratio;
-            }
+            if (fixedHz || detuneCents == 0f)
+                RatioWithDetune = ratio;
             else
-            {
-                hz = baseHz * Ratio;
-                if (DetuneCents != 0f)
-                    hz *= MathF.Pow(2f, DetuneCents / 1200f);
-            }
-
-            // freqHz * 2^32 / SR — clamp to prevent overflow for rogue values.
-            double incD = (double)hz * 4294967296.0 / sampleRate;
-            if (incD < 0) incD = 0;
-            if (incD > uint.MaxValue) incD = uint.MaxValue;
-            Inc = (uint)incD;
+                RatioWithDetune = ratio * MathF.Pow(2f, detuneCents / 1200f);
         }
     }
 }

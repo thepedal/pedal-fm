@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace PedalFM
 {
@@ -35,6 +36,7 @@ namespace PedalFM
         }
 
         /// <summary>Lookup sin(2*pi*phase/2^32).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Lookup(uint phase)
         {
             int   idx  = (int)(phase >> FRAC_BITS) & INDEX_MASK;
