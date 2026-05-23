@@ -56,10 +56,17 @@ namespace PedalFM
         // Both Note and Velocity need the workaround: parametersChanged is
         // keyed by parameter, not (parameter, track), so simultaneous chord
         // entries on multiple tracks all but one get dropped.
-        IParameter _ownNoteParam;
-        ConcurrentDictionary<int,int> _ownNotePValues;
-        IParameter _ownVelParam;
-        ConcurrentDictionary<int,int> _ownVelPValues;
+        //
+        // The pvalues field shape is NOT stable across ReBuzz builds — it was
+        // ConcurrentDictionary<int,int> in ≤1818 and int[256] in 1827+. We
+        // therefore reflect a *reader* (track -> value) that detects the
+        // backing representation at runtime, rather than casting to a fixed
+        // type (which silently nulls on a mismatch and disables polling —
+        // the "only the last track plays" bug). See PedalTracker §16.
+        IParameter         _ownNoteParam;
+        Func<int,int>      _ownNoteRead;
+        IParameter         _ownVelParam;
+        Func<int,int>      _ownVelRead;
 
         // ── Per-op configuration mirrors (refreshed once per Work) ─────────
         readonly float[] _opRatios   = new float[NUM_OPS];
@@ -108,15 +115,15 @@ namespace PedalFM
             // Poll sibling tracks' pvalues to recover notes that
             // parametersChanged dropped (Core §14).
             EnsurePollFields();
-            if (_ownNotePValues != null)
+            if (_ownNoteRead != null)
             {
                 int noVal = _ownNoteParam.NoValue; // 0 for Note type
                 for (int t = 0; t < MAX_TRACKS; t++)
                 {
                     if (t == track) continue;
                     if (_hasPendingNote[t]) continue; // a real setter call wins
-                    int pv;
-                    if (_ownNotePValues.TryGetValue(t, out pv) && pv != noVal && pv != 0)
+                    int pv = _ownNoteRead(t);
+                    if (pv != noVal && pv != 0)
                     {
                         _pendingNote[t]    = (byte)pv;
                         _hasPendingNote[t] = true;
@@ -127,7 +134,7 @@ namespace PedalFM
 
         void EnsurePollFields()
         {
-            if (_ownNotePValues != null) return;
+            if (_ownNoteRead != null) return;
             try
             {
                 if (_ownNoteParam == null)
@@ -138,12 +145,7 @@ namespace PedalFM
                         .FirstOrDefault(p => p?.Type == ParameterType.Note);
                 }
                 if (_ownNoteParam == null) return;
-
-                var fi = _ownNoteParam.GetType().GetField("pvalues",
-                    BindingFlags.NonPublic | BindingFlags.Instance);
-                if (fi != null)
-                    _ownNotePValues =
-                        fi.GetValue(_ownNoteParam) as ConcurrentDictionary<int,int>;
+                _ownNoteRead = MakePValuesReader(_ownNoteParam);
             }
             catch { /* never break audio for diagnostics */ }
         }
@@ -164,14 +166,14 @@ namespace PedalFM
             // velocity column entries on the same row would otherwise get
             // dropped (Core §14).
             EnsureVelPollFields();
-            if (_ownVelPValues != null)
+            if (_ownVelRead != null)
             {
                 int noVal = _ownVelParam.NoValue;   // 255 for byte parameters
                 for (int t = 0; t < MAX_TRACKS; t++)
                 {
                     if (t == track) continue;
-                    int pv;
-                    if (_ownVelPValues.TryGetValue(t, out pv) && pv != noVal)
+                    int pv = _ownVelRead(t);
+                    if (pv != noVal)
                         _voiceVelocity[t] = pv;
                 }
             }
@@ -179,7 +181,7 @@ namespace PedalFM
 
         void EnsureVelPollFields()
         {
-            if (_ownVelPValues != null) return;
+            if (_ownVelRead != null) return;
             try
             {
                 if (_ownVelParam == null)
@@ -190,14 +192,38 @@ namespace PedalFM
                         .FirstOrDefault(p => p?.Name == "Velocity");
                 }
                 if (_ownVelParam == null) return;
-
-                var fi = _ownVelParam.GetType().GetField("pvalues",
-                    BindingFlags.NonPublic | BindingFlags.Instance);
-                if (fi != null)
-                    _ownVelPValues =
-                        fi.GetValue(_ownVelParam) as ConcurrentDictionary<int,int>;
+                _ownVelRead = MakePValuesReader(_ownVelParam);
             }
             catch { }
+        }
+
+        /// <summary>
+        /// Build a track -> raw-value reader over a parameter's private
+        /// <c>pvalues</c> field, tolerating the field-shape change across
+        /// ReBuzz builds (ConcurrentDictionary&lt;int,int&gt; in ≤1818,
+        /// int[256] in 1827+). Returns null if the field can't be resolved,
+        /// in which case multi-track polling is simply disabled rather than
+        /// silently broken. See PedalTracker §16.
+        /// </summary>
+        static Func<int,int> MakePValuesReader(IParameter p)
+        {
+            var fi = p.GetType().GetField("pvalues",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            if (fi == null) return null;
+            object raw = fi.GetValue(p);
+            if (raw == null) return null;
+            int noValue = p.NoValue;
+
+            if (raw is int[] arr)
+                return track => ((uint)track < (uint)arr.Length) ? arr[track] : noValue;
+
+            if (raw is ConcurrentDictionary<int,int> dict)
+                return track => dict.TryGetValue(track, out int v) ? v : noValue;
+
+            if (raw is System.Collections.IDictionary idict)   // last resort
+                return track => idict.Contains(track) ? (int)idict[track] : noValue;
+
+            return null;
         }
 
         // ====================================================================
