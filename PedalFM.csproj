@@ -23,9 +23,24 @@
     </Reference>
   </ItemGroup>
 
+  <!-- Preset bundle, declared as an item so a filename with a space
+       round-trips cleanly into the Copy task (Build notes §3.5 — a
+       literal string SourceFiles with an embedded space fails silently). -->
+  <ItemGroup>
+    <PresetBundle Include="Pedal FM.prs.xml" />
+  </ItemGroup>
+
   <Target Name="DeployToReBuzz" AfterTargets="Build">
+    <Message Text="Deploying $(TargetFileName) → C:\Program Files\ReBuzz\Gear\Generators\"
+             Importance="high" />
     <Copy SourceFiles="$(TargetPath)"
-          DestinationFolder="C:\Program Files\ReBuzz\Gear\Generators" />
+          DestinationFolder="C:\Program Files\ReBuzz\Gear\Generators\"
+          ContinueOnError="true" />
+    <Message Text="Deploying @(PresetBundle) → C:\Program Files\ReBuzz\Gear\Generators\"
+             Importance="high" />
+    <Copy SourceFiles="@(PresetBundle)"
+          DestinationFolder="C:\Program Files\ReBuzz\Gear\Generators\"
+          ContinueOnError="true" />
   </Target>
 
 </Project>
